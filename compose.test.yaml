@@ -1,0 +1,52 @@
+# Runs every backend check against a throwaway PostgreSQL, exactly like CI.
+#
+#   docker compose -f compose.test.yaml run --rm backend-checks
+#   docker compose -f compose.test.yaml down
+#
+# The test database lives in tmpfs and disappears with the container.
+
+name: purpleshield-test
+
+services:
+  test-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: purpleshield_test
+      POSTGRES_USER: ps
+      POSTGRES_PASSWORD: ps-test-only
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ps -d purpleshield_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  backend-checks:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    working_dir: /app
+    volumes:
+      - ./backend:/app
+      - uv-cache:/root/.cache/uv
+      - venv:/venv
+    environment:
+      UV_PROJECT_ENVIRONMENT: /venv
+      UV_LINK_MODE: copy
+      PS_TEST_DATABASE_URL: postgresql+psycopg://ps:ps-test-only@test-db:5432/purpleshield_test
+    depends_on:
+      test-db:
+        condition: service_healthy
+    command:
+      - sh
+      - -c
+      - >-
+        uv sync --frozen &&
+        uv run ruff check &&
+        uv run ruff format --check &&
+        uv run mypy &&
+        uv run lint-imports &&
+        uv run pytest
+
+volumes:
+  uv-cache:
+  venv:

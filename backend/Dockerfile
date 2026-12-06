@@ -30,6 +30,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=2).status == 200 else 1)"]
 
-# Forwarded headers are not trusted yet: lab agents can also reach the API, so the
-# trusted proxy (web) gets a fixed address in Phase 1 before client IPs are audited.
+# uvicorn trusts X-Forwarded-For only from FORWARDED_ALLOW_IPS (127.0.0.1 unless
+# set). compose.yaml sets it to the web proxy's fixed address; lab agents, which
+# can also reach the API, cannot spoof their address.
 CMD ["uvicorn", "purpleshield.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
