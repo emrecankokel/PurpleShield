@@ -2,7 +2,9 @@
 #
 # Networks:
 #   edge - the only network with outside access; only `web` is on it.
-#   core - internal: api, worker, db. No internet egress.
+#   core - internal: api, worker, db. No internet egress. `web` has a fixed
+#          address here because it is the only proxy the API trusts for the
+#          client address (X-Forwarded-For).
 #   lab  - internal: lab targets and agents (Phase 3+). No internet egress.
 
 name: purpleshield
@@ -11,6 +13,8 @@ x-backend-env: &backend-env
   PS_ENV: ${PS_ENV:-development}
   PS_LOG_LEVEL: ${PS_LOG_LEVEL:-INFO}
   PS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?set in .env}:${POSTGRES_PASSWORD:?set in .env}@db:5432/${POSTGRES_DB:?set in .env}
+  # The local stack serves plain http on 127.0.0.1. Behind TLS, set this to true.
+  PS_COOKIE_SECURE: ${PS_COOKIE_SECURE:-false}
 
 services:
   db:
@@ -29,14 +33,32 @@ services:
       timeout: 3s
       retries: 10
 
-  api:
-    build: ./backend
+  # Applies database migrations, then exits. api and worker wait for it.
+  migrate:
     image: purpleshield-backend:dev
-    restart: unless-stopped
+    pull_policy: never
+    command: ["purpleshield", "migrate"]
     environment: *backend-env
     depends_on:
       db:
         condition: service_healthy
+    networks: [core]
+    healthcheck:
+      disable: true
+
+  api:
+    build: ./backend
+    image: purpleshield-backend:dev
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      # uvicorn takes the client address from X-Forwarded-For only from `web`.
+      FORWARDED_ALLOW_IPS: 172.31.0.10
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     networks: [core, lab]
 
   worker:
@@ -46,10 +68,10 @@ services:
     command: ["python", "-m", "purpleshield.worker_main"]
     environment: *backend-env
     depends_on:
-      api:
-        condition: service_started
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     networks: [core, lab]
     healthcheck:
       disable: true
@@ -63,12 +85,18 @@ services:
     depends_on:
       api:
         condition: service_healthy
-    networks: [edge, core]
+    networks:
+      edge: {}
+      core:
+        ipv4_address: 172.31.0.10
 
 networks:
   edge: {}
   core:
     internal: true
+    ipam:
+      config:
+        - subnet: 172.31.0.0/24
   lab:
     internal: true
     ipam:

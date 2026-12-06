@@ -2,7 +2,7 @@
 
 **Integrated Red & Blue Team validation platform.** PurpleShield links security assessment findings, detection telemetry and controlled re-tests, so you can measure whether a security control actually catches the behaviour it is meant to catch, then fix the gap and prove the fix.
 
-> Status: **Phase 0 — scaffolding.** Nothing below the health check is implemented yet. See the [development plan](docs/PLAN.md).
+> Status: **Phase 1 — foundation.** Backend: sign-in, roles, audit log, assets with scope approval and the job queue. The dashboard screens follow in the next step. See the [development plan](docs/PLAN.md).
 
 > Scope: this is a portfolio project that runs only against an isolated local lab. It performs no exploitation, password guessing, persistence or malware execution against real networks.
 
@@ -24,7 +24,10 @@ Requirements: Docker Desktop (Compose v2), and for local development Node.js 22+
 
 ```bash
 cp .env.example .env          # then set a local password
-docker compose up --build -d
+docker compose up --build -d  # migrations run automatically before the API starts
+
+# First administrator (prompts for a password, at least 12 characters)
+docker compose exec api purpleshield create-admin admin admin@example.com
 ```
 
 - Dashboard: http://127.0.0.1:8080
@@ -37,7 +40,7 @@ docker compose up --build -d
 # Backend
 cd backend
 uv sync
-uv run pytest
+uv run pytest                 # database tests need PS_TEST_DATABASE_URL (see below)
 uv run ruff check && uv run ruff format --check
 uv run mypy
 uv run lint-imports
@@ -47,6 +50,13 @@ cd frontend
 npm install
 npm run dev
 npm run lint && npm run typecheck && npm test -- --run
+```
+
+Every backend check, against a throwaway PostgreSQL, exactly as CI runs them:
+
+```bash
+docker compose -f compose.test.yaml run --rm backend-checks
+docker compose -f compose.test.yaml down
 ```
 
 ## Repository layout

@@ -7,8 +7,9 @@ from pydantic import BaseModel
 from sqlalchemy import Engine
 
 from purpleshield.core.db import get_engine, ping
+from purpleshield.modules.auth.deps import PUBLIC
 
-router = APIRouter(prefix="/health", tags=["health"])
+router = APIRouter(prefix="/health", tags=["health"], dependencies=[PUBLIC])
 
 
 class LiveStatus(BaseModel):

@@ -38,29 +38,30 @@
 
 ### Faz 0 — Kurulum (1–2 gün)
 
-- [ ] Git repo + GitHub; `main` korumalı, özellik dalları ve PR akışı; Conventional Commits *(yerel repo hazır; GitHub remote ve dal koruması bekliyor)*
+- [x] Git repo + GitHub; `main` korumalı (ruleset: PR + 4 zorunlu kontrol), özellik dalları ve PR akışı; Conventional Commits
 - [x] Dizin iskeleti (ARCHITECTURE §3), `LICENSE`, `.gitignore`, `.env.example`
 - [x] Backend: `uv` projesi, FastAPI app factory, `/api/v1/health/live` ve `/ready`, ruff, mypy, pytest, import-linter
 - [x] Frontend: Vite + React + TS (strict), Tailwind, oxlint, Vitest
 - [x] `compose.yaml`: `db`, `api`, `worker`, `web` + `edge`/`core`/`lab` ağları
-- [x] CI (GitHub Actions): lint → typecheck → test (Postgres servisiyle) → build; gitleaks *(ilk koşu GitHub'a push sonrası)*
+- [x] CI (GitHub Actions): lint → typecheck → test (Postgres servisiyle) → build; gitleaks
 - [x] `docs/adr/` altında ilk ADR'ler (ARCHITECTURE §15)
 
 **Kabul:** `docker compose up` sonrası `http://127.0.0.1:8080` açılıyor, health 200 dönüyor; CI yeşil.
 
 ### Faz 1 — Temel altyapı (Hafta 1) · FR-01, FR-02
 
-- [ ] Alembic + PostgreSQL şemaları (`core`, `telemetry`, `assessment`, `detection`, `validation`); ortak model tabanı (UUID, UTC zaman damgaları)
-- [ ] `users`, `roles`, `user_roles`, `sessions`; Argon2id; `login` / `logout` / `me`; CSRF; giriş hız sınırı ve kilit
-- [ ] İzin sabitleri + rol→izin eşlemesi + `require()` bağımlılığı; **tüm route'ları dolaşan izin kapsama testi**
-- [ ] Audit servisi; 401/403 dahil kayıt; append-only trigger
-- [ ] Varlıklar: kayıt, kapsam onayı (admin), `expires_at`, 409 kuralları
-- [ ] İş kuyruğu: tablo, sahiplenme/lease/heartbeat/retry/`dead`, `NOTIFY`; worker iskeleti ve `noop` işi
-- [ ] Hata gövdesi, `request_id` middleware'i, structlog + maskeleme, `Clock` soyutlaması
-- [ ] CLI: `create-admin`, `seed`
+- [x] Alembic + PostgreSQL şemaları (`core`, `telemetry`, `assessment`, `detection`, `validation`); ortak model tabanı (UUID, UTC zaman damgaları)
+- [x] `users`, `roles`, `user_roles`, `sessions`; Argon2id; `login` / `logout` / `me`; CSRF; giriş hız sınırı ve kilit
+- [x] İzin sabitleri + rol→izin eşlemesi + `require()` bağımlılığı; **tüm route'ları dolaşan izin kapsama testi**
+- [x] Audit servisi; 401/403 dahil kayıt; append-only trigger
+- [x] Varlıklar: kayıt, kapsam onayı (admin), `expires_at`, 409 kuralları
+- [x] İş kuyruğu: tablo, sahiplenme/lease/heartbeat/retry/`dead`, `NOTIFY`; worker iskeleti ve `noop` işi
+- [x] Hata gövdesi, `request_id` middleware'i, structlog + maskeleme, `Clock` soyutlaması
+- [x] CLI: `migrate`, `create-admin`, `create-user`, `openapi` *(`seed`, demo verisi oluştuğunda eklenecek)*
 - [ ] UI: giriş, rol bazlı yerleşim, varlık listesi ve onay ekranı, üretilmiş API istemcisi
 
 **Kabul:** T01 (yetkisiz rol ve kapsam dışı hedef reddedilir, audit kaydı oluşur). İş kuyruğu için T07'nin temel hali: lease süresi dolan iş başka worker tarafından alınır.
+*Backend kabulü karşılandı:* `tests/test_assets.py` (`test_t01_*`) ve `tests/test_worker.py` (`test_t07_*`).
 
 ### Faz 2 — Telemetri ve tespit (Hafta 2) · FR-05, FR-06, FR-07 (uyarı)
 

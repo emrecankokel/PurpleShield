@@ -11,6 +11,10 @@ dependencies = [
     "pydantic-settings>=2.6",
     "sqlalchemy>=2.0.36",
     "psycopg[binary]>=3.2",
+    "alembic>=1.14",
+    "argon2-cffi>=23.1",
+    "structlog>=24.4",
+    "email-validator>=2.2",
 ]
 
 [dependency-groups]
@@ -23,6 +27,7 @@ dev = [
 ]
 
 [project.scripts]
+purpleshield = "purpleshield.cli:main"
 purpleshield-worker = "purpleshield.worker_main:main"
 
 [build-system]
@@ -41,8 +46,13 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "N"]
 
+# N818: error classes are named after HTTP outcomes (NotFound, Conflict), not "...Error".
+ignore = ["N818"]
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
+# SQLAlchemy's declarative `__table_args__ = {...}` is a class-level mapping by design.
+"src/purpleshield/**/models.py" = ["RUF012"]
 
 # --- Types -------------------------------------------------------------------
 [tool.mypy]

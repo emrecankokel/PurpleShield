@@ -188,11 +188,13 @@ RETURNING *;
 
 | Konu | Karar |
 |---|---|
-| Heartbeat | Uzun işler 20 sn'de bir `locked_until`'ı uzatır. Lease dolarsa iş başka worker'a geçer. |
-| Retry | Hata → `attempts < max_attempts` ise `queued`, `run_after = now() + 5s × 2^attempts`; değilse `dead` (hata kuyruğu, UI'da görünür). |
-| Idempotency | `jobs.idempotency_key` UNIQUE (aynı istek iki kez gelirse aynı iş döner). Sonuç tabloları `UNIQUE(job_id)` taşır: tekrar çalışan iş çift sonuç yazamaz. |
+| Heartbeat | Handler çalışırken ayrı bir thread lease'i süresinin üçte birinde bir uzatır (60 sn lease → 20 sn). Lease dolarsa iş başka worker'a geçer. Worker'ın kendisi 10 sn'de bir `worker_heartbeats`'e yazar. |
+| Lease kaybı | Handler'ın yazdıkları ve işin tamamlanması **aynı transaction**'dadır; tamamlama `locked_by = bu worker` koşuluyla yapılır. Lease'i kaybetmiş (donmuş, ağdan kopmuş) worker geç bitirse bile transaction geri alınır: ikinci sonuç oluşmaz `[T07]`. |
+| Worker çökerten iş | Lease'i her seferinde dolan iş, `attempts > max_attempts` olduğunda sahiplenme anında `dead` olur. |
+| Retry | Geçici hata → `attempts < max_attempts` ise `queued`, `run_after = now() + 5s × 2^(attempts−1)` (5, 10, 20 sn…); değilse `dead` (hata kuyruğu, UI'da görünür). `PermanentJobError` ve bilinmeyen iş tipi doğrudan `dead`. |
+| Idempotency | `jobs.idempotency_key` UNIQUE (aynı istek iki kez gelirse aynı iş döner). API'den gelen anahtarlar kullanıcı kimliğiyle öneklenir: başka kullanıcının işi anahtar çakışmasıyla alınamaz. Sonuç tabloları `UNIQUE(job_id)` taşır: tekrar çalışan iş çift sonuç yazamaz. |
 | İptal | `cancel_requested` bayrağı; handler'lar adımlar arasında kontrol eder, driver'ın `cleanup()` adımı her durumda çalışır. |
-| Uyandırma | `NOTIFY jobs_new` + 2 sn yedek polling. |
+| Uyandırma | `NOTIFY jobs_new` (iş, kuyruğa ekleyen transaction ile birlikte commit olunca bildirilir) + 2 sn yedek polling. Bekleme 0,5 sn'lik dilimlerle yapılır; SIGTERM en geç bu kadar gecikir. |
 | İş tipleri | `assessment`, `scenario_run`, `validate_run`, `report_export`, `retention_cleanup` |
 
 MVP'de worker tek process'tir: bir iş döngüsü ve bir tespit döngüsü. Tasarım birden fazla worker'a izin verir (SKIP LOCKED); tespit döngüsünün paralelleştirilmesi P1 konusudur (varlık bazlı advisory lock).
@@ -400,10 +402,10 @@ Kalın tablolar SRS'e eklenenlerdir. Şema ayrımı, sertleştirme aşamasında 
 | Konu | Karar |
 |---|---|
 | Kullanıcı oturumu | Rastgele 32 bayt token → `ps_session` cookie (`HttpOnly`, `Secure`, `SameSite=Strict`); DB'de yalnızca SHA-256 hash'i. 8 saat boşta / 24 saat mutlak süre. |
-| CSRF | Double-submit: `ps_csrf` cookie + durum değiştiren isteklerde `X-CSRF-Token` başlığı. |
-| Parola | Argon2id. Giriş için kullanıcı+IP bazlı hız sınırı; 10 başarısız denemede 15 dk kilit; tümü audit'e. |
+| CSRF | Oturuma bağlı token: girişte `ps_csrf` cookie'siyle (JS okuyabilir) verilir, durum değiştiren isteklerde `X-CSRF-Token` başlığıyla geri gelir; sunucu oturumda sakladığı hash ile karşılaştırır. Klasik double-submit'ten güçlü: saldırganın cookie yazabilmesi yetmez. |
+| Parola | Argon2id (en az 12 karakter). Hız sınırı: kullanıcı başına dakikada 5 başarısız deneme, IP başına dakikada 20 deneme (429 + `Retry-After`). 10 başarısız denemede 15 dk kilit. Bilinmeyen kullanıcı, yanlış parola ve kilitli hesap aynı yanıtı alır (zamanlama dahil). Tümü audit'e. |
 | Ajan | `Authorization: Bearer psa_<token>`; DB'de SHA-256; ajan yalnızca bağlı olduğu varlıklar için olay gönderebilir. |
-| RBAC | İzinler kodda sabit (`rules:write` gibi), rol→izin eşlemesi kodda, kullanıcı→rol DB'de. Her route `Depends(require(Permission.X))` ya da açık `public` işaretiyle tanımlanır; bunu kontrol eden otomatik test tüm route'ları dolaşır. |
+| RBAC | İzinler kodda sabit (`rules:write` gibi), rol→izin eşlemesi kodda, kullanıcı→rol DB'de. Her route `require(Permission.X)`, `CurrentPrincipal` (giriş yapmış herkes) ya da `PUBLIC` işaretinden **tam olarak birini** taşır. `tests/test_route_access.py` tüm route'ları dolaşır ve erişim kurallarını gözden geçirilmiş bir tabloyla karşılaştırır: yeni route ya da erişim değişikliği testi bilinçli güncellemeden geçemez. |
 
 ### 10.2 İzin matrisi (özet)
 
@@ -423,7 +425,7 @@ Bir kullanıcıya birden fazla rol atanabilir `[SRS §2.1]`; demo kullanıcısı
 
 ### 10.3 SRS'teki endpoint listesine eklemeler
 
-`POST /auth/logout` · `GET /auth/me` · `GET|POST /users`, `PUT /users/{id}/roles` · `GET /assets/{id}`, `POST /assets/{id}/scope-approval` · `GET|POST /agents`, `POST /agents/{id}/rotate-token`, `POST /agents/heartbeat` · `GET /assessments/{id}`, `GET /findings`, `PATCH /findings/{id}` · `GET /rules`, `GET /rules/{id}/versions`, `POST /rules/dry-run` (kuralı fixture'a karşı dener) · `GET /incidents`, `GET /incidents/{id}` · `GET /runs`, `POST /runs/{id}/cancel`, `GET /runs/{id}/comparison` · `GET|PATCH /gaps` · `GET /reports/summary?format=csv` · `GET /audit-logs` · `GET /health/live`, `GET /health/ready`
+`POST /auth/logout` · `GET /auth/me` · `GET|POST /users`, `PUT /users/{id}/roles`, `PATCH /users/{id}` (aktif/pasif) · `POST /jobs` (yalnızca tanı amaçlı `noop`; gerçek işler kendi endpoint'lerinden kuyruğa girer), `GET /jobs/{id}` · `GET /assets/{id}`, `POST /assets/{id}/scope-approval` · `GET|POST /agents`, `POST /agents/{id}/rotate-token`, `POST /agents/heartbeat` · `GET /assessments/{id}`, `GET /findings`, `PATCH /findings/{id}` · `GET /rules`, `GET /rules/{id}/versions`, `POST /rules/dry-run` (kuralı fixture'a karşı dener) · `GET /incidents`, `GET /incidents/{id}` · `GET /runs`, `POST /runs/{id}/cancel`, `GET /runs/{id}/comparison` · `GET|PATCH /gaps` · `GET /reports/summary?format=csv` · `GET /audit-logs` · `GET /health/live`, `GET /health/ready`
 
 ### 10.4 Sözleşme kuralları
 
@@ -467,7 +469,9 @@ Arayüzdeki rol kontrolleri yalnızca görünürlük içindir; yetki kararı her
 | Kötü niyetli olay içeriği | Pydantic şeması, istek ≤ 1 MB, olay ≤ 16 KB, batch ≤ 500; ORM/parametreli sorgu; güvenli render |
 | Kaynak tükenmesi / kayıp | Ajan başına hız sınırı, iş zaman aşımı, sınırlı retry, `dead` kuyruğu, `pg_dump` yedeği + geri yükleme testi |
 | Ground truth sızıntısı (doğrulama geçerliliği) | Ayrı şema, import-linter, attributes temizleme, (sertleştirme) ayrı DB rolü |
-| Kanıtın sonradan değiştirilmesi | Append-only trigger'lar |
+| Kanıtın sonradan değiştirilmesi | Append-only trigger'lar (`core.audit_logs`: UPDATE/DELETE satır, TRUNCATE ifade seviyesinde reddedilir) |
+| Audit'te sahte istemci adresi | nginx `X-Forwarded-For`'u istemcinin gönderdiğiyle birleştirmez, `$remote_addr` ile ezer. `web` `core` ağında sabit adrestedir (172.31.0.10) ve uvicorn yalnızca bu adresten gelen başlığa güvenir (`FORWARDED_ALLOW_IPS`); `lab` ağındaki ajanlar adres taklit edemez. |
+| Hata yanıtında bilgi sızıntısı | Beklenmeyen hatalar genel bir 500 gövdesiyle (yalnızca `request_id`) döner; doğrulama hataları girilen değeri geri yansıtmaz (parola, token). |
 
 Ayrıntılı STRIDE tehdit modeli `docs/threat-model.md` olarak Faz 5'te yazılır.
 
@@ -495,7 +499,7 @@ lab/
 ## 14. Gözlemlenebilirlik
 
 - **Loglar:** structlog ile JSON; her satırda `request_id` / `job_id`, gizli alan maskeleme.
-- **Sağlık:** `/health/live` (process ayakta), `/health/ready` (DB erişimi + migration güncel). Worker 10 sn'de bir `worker_heartbeats`'e yazar; Ayarlar sayfası worker durumu, kuyruk derinliği ve `dead` işleri gösterir.
+- **Sağlık:** `/health/live` (process ayakta), `/health/ready` (DB erişimi). Migration'lar compose'da tek seferlik `migrate` servisiyle uygulanır; `api` ve `worker` o başarıyla bitmeden başlamaz. Worker 10 sn'de bir `worker_heartbeats`'e yazar; Ayarlar sayfası worker durumu, kuyruk derinliği ve `dead` işleri gösterir.
 - **Metrikler:** MVP'de gecikme ve oranlar doğrudan veritabanından hesaplanır (`/reports/summary`). Prometheus/Grafana P1.
 
 ---
