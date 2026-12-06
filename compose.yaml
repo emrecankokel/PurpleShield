@@ -1,0 +1,79 @@
+# PurpleShield local stack. See docs/ARCHITECTURE.md §2.1.
+#
+# Networks:
+#   edge - the only network with outside access; only `web` is on it.
+#   core - internal: api, worker, db. No internet egress.
+#   lab  - internal: lab targets and agents (Phase 3+). No internet egress.
+
+name: purpleshield
+
+x-backend-env: &backend-env
+  PS_ENV: ${PS_ENV:-development}
+  PS_LOG_LEVEL: ${PS_LOG_LEVEL:-INFO}
+  PS_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?set in .env}:${POSTGRES_PASSWORD:?set in .env}@db:5432/${POSTGRES_DB:?set in .env}
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?set in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [core]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: ./backend
+    image: purpleshield-backend:dev
+    restart: unless-stopped
+    environment: *backend-env
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [core, lab]
+
+  worker:
+    image: purpleshield-backend:dev
+    pull_policy: never
+    restart: unless-stopped
+    command: ["python", "-m", "purpleshield.worker_main"]
+    environment: *backend-env
+    depends_on:
+      api:
+        condition: service_started
+      db:
+        condition: service_healthy
+    networks: [core, lab]
+    healthcheck:
+      disable: true
+
+  web:
+    build: ./frontend
+    image: purpleshield-web:dev
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [edge, core]
+
+networks:
+  edge: {}
+  core:
+    internal: true
+  lab:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  pgdata:

@@ -1,0 +1,84 @@
+[project]
+name = "purpleshield"
+version = "0.1.0"
+description = "Integrated Red & Blue Team validation platform (portfolio project)"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic-settings>=2.6",
+    "sqlalchemy>=2.0.36",
+    "psycopg[binary]>=3.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "httpx2",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "import-linter>=2.1",
+]
+
+[project.scripts]
+purpleshield-worker = "purpleshield.worker_main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/purpleshield"]
+
+# --- Lint / format -----------------------------------------------------------
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "N"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+# --- Types -------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "tests"]
+strict = true
+plugins = ["pydantic.mypy"]
+
+# --- Tests -------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = ["integration: needs a PostgreSQL database (PS_TEST_DATABASE_URL)"]
+
+# --- Module boundaries (docs/ARCHITECTURE.md §3.1) ---------------------------
+[tool.importlinter]
+root_package = "purpleshield"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Engines are pure Python (no web framework, no ORM, no feature modules)"
+type = "forbidden"
+source_modules = ["purpleshield.engines"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "sqlalchemy",
+    "purpleshield.modules",
+    "purpleshield.worker",
+]
+
+[[tool.importlinter.contracts]]
+name = "Ground truth isolation: detection never sees validation"
+type = "forbidden"
+source_modules = [
+    "purpleshield.engines.detection",
+    "purpleshield.engines.normalization",
+]
+forbidden_modules = ["purpleshield.engines.validation"]
